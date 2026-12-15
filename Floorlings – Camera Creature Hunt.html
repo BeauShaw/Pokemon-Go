@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Floorlings – Camera Creature Hunt</title>
+<meta name="claude:search" content="A camera-based creature catching game. Point your phone at the floor and find little cartoon monsters hiding in your real surroundings, then tap to throw a ball and catch them. Similar in spirit to an augmented reality monster-collecting game, with a collection screen.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;--bg:#10131a;--fg:#fff;--pill:rgba(16,19,26,.72);--acc:#ffcb3c;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+#stage{position:fixed;inset:0;background:linear-gradient(#59607a,#2b2f40 45%,#4a3f35 46%,#2d2620)}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.hud{position:fixed;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:10px 14px;gap:8px;pointer-events:none;z-index:5}
+#top{top:env(safe-area-inset-top,0px)}
+.pill{background:var(--pill);border-radius:999px;padding:8px 14px;font-weight:600;font-size:15px;pointer-events:auto;border:0;color:var(--fg);backdrop-filter:blur(6px)}
+#hint{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 22px);text-align:center;z-index:5;pointer-events:none}
+#hint span{display:inline-block;background:var(--pill);padding:9px 16px;border-radius:999px;font-size:15px}
+#toast{position:fixed;left:50%;top:22%;transform:translateX(-50%);background:var(--acc);color:#222;font-weight:700;padding:10px 18px;border-radius:14px;z-index:6;opacity:0;transition:opacity .25s;pointer-events:none;text-align:center}
+#toast.on{opacity:1}
+.panel{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(10,12,18,.92);padding:24px;text-align:center}
+.panel h1{margin:0 0 8px;font-size:30px}
+.panel p{max-width:340px;line-height:1.45;opacity:.85;margin:6px 0}
+.btn{margin-top:18px;background:var(--acc);color:#222;border:0;border-radius:14px;padding:14px 28px;font-size:18px;font-weight:700}
+#dex{display:none;justify-content:flex-start;overflow:auto;padding-top:calc(env(safe-area-inset-top,0px) + 24px)}
+#grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;width:100%;max-width:380px;margin-top:14px}
+.card{background:rgba(255,255,255,.08);border-radius:16px;padding:10px}
+.card canvas{position:static;width:96px;height:96px}
+.card.locked canvas{filter:brightness(0)}
+.card b{display:block;margin-top:4px}
+</style>
+</head>
+<body>
+<div id="stage"><video id="vid" playsinline muted autoplay></video><canvas id="cv"></canvas></div>
+<div class="hud" id="top"><div class="pill" id="score">Caught: 0</div><button class="pill" id="dexBtn">Floordex</button></div>
+<div id="hint"><span id="hintText">Point your camera at the floor…</span></div>
+<div id="toast"></div>
+
+<div class="panel" id="start">
+  <h1>Floorlings</h1>
+  <p>Your camera shows the real world as normal, but little creatures are hiding on the floor around you.</p>
+  <p>Sweep your phone around, find one, and tap it to throw a ball. Gotta catch ’em all!</p>
+  <button class="btn" id="go">Start hunting</button>
+  <p style="font-size:13px;opacity:.6">No camera or motion sensors? You can still play: drag to look around.</p>
+</div>
+<div class="panel" id="dex"><h1>Floordex</h1><div id="grid"></div><button class="btn" id="dexClose">Back to hunt</button></div>
+
+<script>
+const TYPES=[
+ {n:'Blobbit',c:'#f6b73c',d:'#fde7a8',f:0},{n:'Sprigle',c:'#5cc46b',d:'#c9f0cf',f:2},
+ {n:'Zapkin',c:'#6f9bff',d:'#d5e3ff',f:3},{n:'Embrik',c:'#ff7a5c',d:'#ffd2c4',f:5},
+ {n:'Spikeroo',c:'#b07cff',d:'#e6d5ff',f:4},{n:'Hornet',c:'#ff8fc1',d:'#ffd9ea',f:1}];
+const caught=TYPES.map(()=>0);
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),vid=$('vid');
+let W=0,H=0,dpr=1;
+function resize(){dpr=window.devicePixelRatio||1;W=innerWidth;H=innerHeight;cv.width=W*dpr;cv.height=H*dpr}
+addEventListener('resize',resize);resize();
+
+function tri(c,x1,y1,x2,y2,x3,y3){c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.lineTo(x3,y3);c.closePath();c.fill()}
+function drawCritter(c,x,y,s,tp,t,shadow=true){
+  const T=TYPES[tp];c.save();c.translate(x,y);
+  const bob=Math.sin(t*3+tp)*s*0.04,r=s*0.42;
+  if(shadow){c.fillStyle='rgba(0,0,0,.35)';c.beginPath();c.ellipse(0,r*1.05,r*0.95,r*0.28,0,0,7);c.fill()}
+  c.translate(0,bob);c.fillStyle=T.c;
+  switch(T.f){
+   case 0:tri(c,-r*.8,-r*.5,-r*.35,-r*1.3,-r*.1,-r*.8);tri(c,r*.8,-r*.5,r*.35,-r*1.3,r*.1,-r*.8);break;
+   case 1:c.fillStyle='#fff';tri(c,-r*.7,-r*.6,-r*.9,-r*1.3,-r*.3,-r*.9);tri(c,r*.7,-r*.6,r*.9,-r*1.3,r*.3,-r*.9);break;
+   case 2:c.fillStyle='#2f9e44';c.beginPath();c.ellipse(-r*.2,-r*1.15,r*.3,r*.5,-.6,0,7);c.ellipse(r*.25,-r*1.1,r*.3,r*.5,.6,0,7);c.fill();break;
+   case 3:c.strokeStyle='#444';c.lineWidth=s*.03;c.beginPath();c.moveTo(0,-r*.8);c.lineTo(r*.2,-r*1.3);c.stroke();c.fillStyle='#ffe14d';c.beginPath();c.arc(r*.2,-r*1.35,r*.2,0,7);c.fill();break;
+   case 4:c.fillStyle='#6a3fd1';for(let i=-1;i<=1;i++)tri(c,i*r*.4-r*.2,-r*.8,i*r*.4,-r*1.3,i*r*.4+r*.2,-r*.8);break;
+   case 5:c.fillStyle='#ffd23c';c.beginPath();c.moveTo(-r*.25,-r*.8);c.quadraticCurveTo(-r*.3,-r*1.2,0,-r*1.5);c.quadraticCurveTo(r*.35,-r*1.2,r*.25,-r*.8);c.fill();break;
+  }
+  c.fillStyle=T.c;c.beginPath();c.arc(0,0,r,0,7);c.fill();
+  c.fillStyle=T.d;c.beginPath();c.ellipse(0,r*.3,r*.62,r*.55,0,0,7);c.fill();
+  for(const sx of[-1,1]){c.fillStyle='#fff';c.beginPath();c.arc(sx*r*.38,-r*.15,r*.24,0,7);c.fill();
+    c.fillStyle='#222';c.beginPath();c.arc(sx*r*.38+Math.sin(t)*r*.04,-r*.13,r*.11,0,7);c.fill()}
+  c.strokeStyle='#333';c.lineWidth=Math.max(1.5,s*.018);c.beginPath();c.arc(0,r*.12,r*.2,.2,Math.PI-.2);c.stroke();
+  c.restore();
+}
+
+// ---- view state ----
+let heading=0,camPitch=-40,dYaw=0,hasGyro=false,tHead=0,tPitch=-40;
+const ppdf=()=>H/55;
+const angdiff=(a,b)=>((a-b+540)%360)-180;
+function onOri(e){
+  if(e.beta==null)return;hasGyro=true;
+  const a=e.webkitCompassHeading!=null?e.webkitCompassHeading:(360-(e.alpha||0));
+  tHead=a;tPitch=e.beta-90;
+}
+// ---- world ----
+let crits=[],catching=null,id=0;
+function spawn(){crits.push({id:id++,yaw:Math.random()*360,pitch:-(25+Math.random()*42),tp:Math.floor(Math.random()*TYPES.length),spd:(Math.random()-.5)*4,ph:Math.random()*9})}
+for(let i=0;i<4;i++)spawn();
+
+let toastT;
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('on'),1600)}
+
+// ---- input ----
+let ptr=null,moved=false;
+cv.addEventListener('pointerdown',e=>{ptr={x:e.clientX,y:e.clientY};moved=false});
+cv.addEventListener('pointermove',e=>{
+  if(!ptr)return;const dx=e.clientX-ptr.x,dy=e.clientY-ptr.y;
+  if(Math.abs(dx)+Math.abs(dy)>6)moved=true;
+  if(moved){const p=ppdf();dYaw-=dx/p;if(hasGyro){tPitch+=dy/p*0}else{tPitch=Math.max(-90,Math.min(30,tPitch+dy/p));}ptr={x:e.clientX,y:e.clientY}}
+});
+cv.addEventListener('pointerup',e=>{
+  if(ptr&&!moved)tap(e.clientX,e.clientY);ptr=null;
+});
+function tap(x,y){
+  if(catching)return;
+  let best=null,bd=1e9;
+  for(const c of crits){if(c.sx==null)continue;const d=Math.hypot(x-c.sx,y-c.sy);if(d<c.ss*.6&&d<bd){bd=d;best=c}}
+  if(best)catching={c:best,t0:performance.now()};
+  else toast('Tap a creature to throw a ball!');
+}
+
+// ---- loop ----
+function drawBall(c,x,y,r,rot){
+  c.save();c.translate(x,y);c.rotate(rot);
+  c.fillStyle='#e8433a';c.beginPath();c.arc(0,0,r,Math.PI,0);c.fill();
+  c.fillStyle='#fafafa';c.beginPath();c.arc(0,0,r,0,Math.PI);c.fill();
+  c.strokeStyle='#222';c.lineWidth=r*.15;c.beginPath();c.moveTo(-r,0);c.lineTo(r,0);c.stroke();
+  c.beginPath();c.arc(0,0,r,0,7);c.stroke();
+  c.fillStyle='#fff';c.beginPath();c.arc(0,0,r*.28,0,7);c.fill();c.stroke();c.restore();
+}
+function frame(now){
+  const t=now/1000;
+  if(hasGyro){camPitch+=(tPitch-camPitch)*.25;let d=angdiff(tHead,heading);heading=(heading+d*.25+360)%360}
+  else{camPitch=tPitch;heading=(dYaw+360)%360}
+  const eff=hasGyro?(heading+dYaw+360)%360:heading,ppd=ppdf();
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  let near=null,nd=999,onScreen=false;
+  const list=[...crits].sort((a,b)=>a.pitch-b.pitch);
+  for(const c of list){
+    c.yaw=(c.yaw+c.spd*.016+360)%360;
+    const dx=angdiff(c.yaw,eff)*ppd,x=W/2+dx,y=H/2-(c.pitch-camPitch)*ppd,s=40+(-c.pitch)*1.7;
+    c.sx=x;c.sy=y;c.ss=s;
+    const ad=Math.abs(angdiff(c.yaw,eff));if(ad<nd){nd=ad;near=c}
+    if(x<-s||x>W+s||y<-s||y>H+s){c.sx=null;continue}
+    if(catching&&catching.c===c)continue;
+    onScreen=true;drawCritter(ctx,x,y,s,c.tp,t+c.ph);
+  }
+  if(catching){
+    const k=catching,c=k.c,el=now-k.t0,bx0=W/2,by0=H-70;
+    if(c.sx==null){c.sx=W/2;c.sy=H/2;c.ss=100}
+    if(el<650){
+      const p=el/650,x=bx0+(c.sx-bx0)*p,y=by0+(c.sy-by0)*p-Math.sin(p*Math.PI)*120,sc=1-p*.5;
+      drawCritter(ctx,c.sx,c.sy,c.ss*(1-p*.15),c.tp,t);drawBall(ctx,x,y,c.ss*.2*(1+(1-p)*.4),p*12)
+    }else if(el<2300){
+      const p=(el-650)/1650,wob=Math.sin(p*Math.PI*6)*.5*(1-p*.4);
+      ctx.fillStyle='rgba(0,0,0,.3)';ctx.beginPath();ctx.ellipse(c.sx,c.sy+c.ss*.2,c.ss*.2,c.ss*.06,0,0,7);ctx.fill();
+      drawBall(ctx,c.sx,c.sy,c.ss*.2,wob);
+      if(el>2150&&!k.res){k.res=1;k.ok=Math.random()<.75}
+    }else{
+      if(k.ok){
+        caught[c.tp]++;crits=crits.filter(x=>x!==c);spawn();
+        $('score').textContent='Caught: '+caught.reduce((a,b)=>a+b,0);
+        toast('Gotcha! '+TYPES[c.tp].n+' was caught!');
+      }else{
+        c.yaw=(c.yaw+(Math.random()<.5?-1:1)*(25+Math.random()*30)+360)%360;
+        toast('Oh no, it broke free!');
+      }
+      catching=null;
+    }
+  }
+  const h=$('hintText');
+  if(catching)h.textContent='Catching…';
+  else if(onScreen)h.textContent='Tap a creature to catch it!';
+  else if(near){const d=angdiff(near.yaw,eff);h.textContent=(d<0?'◀ ':'')+'A creature is nearby, look '+(d<0?'left':'right')+(d<0?'':' ▶')}
+  requestAnimationFrame(frame);
+}
+
+// ---- start ----
+async function start(){
+  $('start').style.display='none';
+  try{
+    if(window.DeviceOrientationEvent&&typeof DeviceOrientationEvent.requestPermission==='function'){
+      const r=await DeviceOrientationEvent.requestPermission();
+      if(r==='granted')addEventListener('deviceorientation',onOri);
+    }else addEventListener('deviceorientation',onOri);
+  }catch(e){}
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+    vid.srcObject=s;await vid.play();
+  }catch(e){vid.style.display='none';toast('No camera access, playing in demo mode')}
+  requestAnimationFrame(frame);
+}
+$('go').onclick=start;
+
+// ---- dex ----
+$('dexBtn').onclick=()=>{
+  const g=$('grid');g.innerHTML='';
+  TYPES.forEach((T,i)=>{
+    const d=document.createElement('div');d.className='card'+(caught[i]?'':' locked');
+    const c=document.createElement('canvas');c.width=192;c.height=192;
+    drawCritter(c.getContext('2d'),96,100,150,i,0,false);
+    d.appendChild(c);const b=document.createElement('b');b.textContent=caught[i]?T.n:'???';d.appendChild(b);
+    const n=document.createElement('small');n.textContent='Caught: '+caught[i];d.appendChild(n);g.appendChild(d);
+  });
+  $('dex').style.display='flex';
+};
+$('dexClose').onclick=()=>$('dex').style.display='none';
+</script>
+</body>
+</html>
